@@ -5,19 +5,17 @@
 
 [English](./README.en.md)
 
-为 [Pi](https://github.com/earendil-works/pi) 提供 **真实 Chromium 驱动的 Bing 网页搜索**——一个 `bing_search` 工具，在纯 HTTP 抓取失效的场景下返回真实、新鲜、排好序的搜索结果。
+为 [Pi](https://github.com/earendil-works/pi) 提供**多引擎聚合网页搜索**——一个 `bing_search` 工具，结果来自本地 [RustXNG](https://github.com/RustXNG/RustXNG) metasearch 服务（SearXNG 兼容 JSON API）。
 
-Bing 对冷会话的自动化请求会返回降级/垃圾结果：裸 `GET` 会触发 `rdr=1` 弹回，或整页替换成无关的缓存结果。本扩展改为驱动一个真实 Chromium 走「真人流程」：先在 `cn.bing.com` 种 cookie → 搜索框逐字输入 → 回车 → 抓取排序结果列表。
+> 2.0 起彻底移除了 Playwright / Chromium 后端。浏览器"真人流程"方案实测不可靠：Bing 对自动化浏览器限流（174 个真实 query 里 70 个失败、66 个是 click 超时），单浏览器 + 全局互斥把请求全部串行化，还要常驻约 190MB 内存。RustXNG 走普通 HTTP JSON：174/174 query 成功、中位延迟 1.73s、零常驻浏览器。
 
-## 为什么用真实浏览器？
+## 架构
 
-| 方案 | 结果 |
-|---|---|
-| 纯 HTTP / RSS 抓取 | `rdr=1` 弹回，或无关缓存结果 |
-| Headless API / curl | 同样——Bing 会指纹识别请求并降级 |
-| **本扩展（真实 Chromium）** | 真实排序结果，像真人会话一样翻页 |
+```
+Pi 扩展 (index.ts)  --HTTP JSON-->  RustXNG 本地服务  -->  多个上游搜索引擎
+```
 
-扩展使用固定 Chrome 桌面 UA 导航，禁用 `navigator.webdriver` 标志，并复用单一浏览器 context 让 cookie（`MUID` / `SRCHD` / …）跨搜索累积——正是这些让 Bing 不把会话当机器人。
+扩展负责：按需启动 RustXNG 进程（`--profile full`）、复用同一个实例、`session_shutdown` 时关闭；如果配置的地址上已经有 RustXNG 在监听（别的 pi 进程或手动启动的），直接用它。
 
 ## 安装
 
@@ -34,26 +32,27 @@ pi install ./pi-bing-search
 
 然后在 Pi 里运行 `/reload`（或重启）让扩展注册。
 
-### 浏览器二进制
+### RustXNG 二进制
 
-扩展依赖 `playwright`（不指定版本，任意已安装版本均可）。浏览器二进制**不会**随 `npm install` 下载——每位用户需要单独跑一次：
+**不需要手动安装**。首次搜索时，如果配置的地址上没有 RustXNG 在跑，扩展会自动从 GitHub Release 下载 v1.9.1 的 Windows 二进制到用户缓存目录：
 
-```bash
-npx playwright install chromium
-```
+- Windows：`%LOCALAPPDATA%\pi-bing-search\rustxng.exe`
+- Linux/macOS：自动下载未实现——请自己装一个 RustXNG，用 `PI_RUSTXNG_BIN` 指定路径，或用 `PI_RUSTXNG_URL` 指向已运行的服务
 
-Playwright 会自动下载与当前安装版本匹配的 Chromium（Windows 缓存于 `~/AppData/Local/ms-playwright/`，Linux/macOS 在 `~/.cache/ms-playwright/`）；若已缓存过对应版本则无需联网、秒过。
+下载约 31MB（不进本仓库，避免把二进制塞进 git）。想自己提前装：去 [RustXNG Releases](https://github.com/RustXNG/RustXNG/releases) 下载对应平台的 `rustxng` 可执行文件，放到上面那个缓存路径，或用 `PI_RUSTXNG_BIN` 指定。
 
 ## 工具
 
 ### `bing_search`
 
-用 Bing 搜索网页，返回排序结果列表（标题、URL、描述——仅元数据）。结果自动翻页，最多到 Bing 的 50 页上限。用 fetch/read 工具访问返回的 URL 获取完整页面内容。
+通过 RustXNG 聚合多个上游引擎搜索网页，返回排序结果列表（标题、URL、描述——仅元数据）。**没有翻页**：RustXNG 的 `max_results` 是合并后结果的截断（上限 200），不是召回量；跨引擎翻页也不可靠。
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 |---|---|---|---|---|
 | `query` | string | ✅ | — | 搜索关键词 |
-| `limit` | integer | — | `5` | 收集多少条结果（最小 `1`，最大 `500`） |
+| `limit` | integer | — | `5` | 最多返回多少条（最小 `1`，最大 `200`） |
+
+实际返回条数可能少于 `limit`。
 
 ### 输出
 
@@ -61,7 +60,7 @@ Playwright 会自动下载与当前安装版本匹配的 Chromium（Windows 缓�
 
 ```json
 {
-  "backend": "bing",
+  "backend": "rustxng",
   "query": "OpenAI latest release",
   "results": [
     {
@@ -74,33 +73,45 @@ Playwright 会自动下载与当前安装版本匹配的 Chromium（Windows 缓�
 }
 ```
 
+- `description` 映射自 RustXNG 的 `results[].content`
+- `position` 是 1-based 序号，按返回顺序去重后的位置
+- 0 条结果时返回 `isError`，并说明原因（上游引擎不可用 / 限流，以及 `unresponsive_engines` / `suspended_engines`），**不会**暗示公网上没有这个结果
+
 ## 配置
+
+全部可选，不配也能跑。
 
 | 环境变量 | 作用 |
 |---|---|
-| `PI_BING_HEADED=1` | 以有头模式启动 Chromium（调试用），默认无头 |
+| `PI_RUSTXNG_URL` | 指向一个已运行的服务（如 `http://127.0.0.1:29483`）。设置后扩展**不会**自己 spawn 进程 |
+| `PI_RUSTXNG_BIN` | 显式指定 rustxng 二进制路径（默认用缓存目录里自动下载的那个） |
+| `PI_RUSTXNG_CACHE` | 覆盖二进制缓存目录 |
+| `PI_RUSTXNG_DOWNLOAD_URL` | 覆盖下载 URL（镜像 / 测试用） |
+| `PI_RUSTXNG_HOST` | spawn 时绑定的地址（默认 `127.0.0.1`） |
+| `PI_RUSTXNG_PORT` | spawn 时绑定的端口（默认 `29483`） |
+| `PI_BING_TIMEOUT` | 单次调用 HTTP 超时秒数（默认 `30`） |
 
-其余均为 `index.ts` 里固定的保守常量：
+代码里的常量：
 
 | 行为 | 值 |
 |---|---|
-| 空闲关闭浏览器 | 3 分钟（下次搜索懒启动） |
-| 翻页上限 | 50 页（约 500 条） |
-| 单次调用墙钟上限 | 120 s |
-| 导航 / 结果超时 | 45 s / 15 s |
+| 启动等待上限 | 20 s（轮询 `/healthz`） |
+| 下载超时 | 180 s |
+| `limit` 上限 | 200（与 RustXNG 自己的 `clamp(1, 200)` 对齐） |
 
 ## 行为说明
 
-- **单一共享浏览器**：跨搜索复用同一个浏览器 + context；所有操作由互斥锁串行化，单一浏览器不会被并发驱动。
-- **Cookie 累积**：cookie 在复用 context 中持续存在，让会话对 Bing 保持「温热」。
-- **空闲关闭**：最后一次搜索 3 分钟后关闭浏览器释放内存；下次搜索懒启动重建。
-- **中止与超时**：被中止或超时的调用会立即关闭浏览器（从而解除任何挂起的 Playwright 调用），而不是让它卡住。
+- **按需 spawn**：首次调用时若目标地址没有服务在监听，扩展会启动 `rustxng --profile full --bind <host> --port <port>` 并轮询 `/healthz` 直到就绪，然后复用这个进程。
+- **复用已有服务**：如果目标地址上已经有 RustXNG 在跑（比如另一个 pi 进程启动的），直接用它，不再 spawn。
+- **退出清理**：扩展在 `session_shutdown` 时关闭自己启动的进程（外部启动的不会动）。
+- **不翻页、不承诺条数**：RustXNG 的 `max_results` 只截断合并后的结果，不会让上游多返回。
 - **只读 + 联网**：工具标注 `readOnlyHint` / `openWorldHint`，Pi 据此知道它既不改变状态也非确定性。
 
 ## 要求
 
-- **Node >= 20**（playwright 的最低要求）。
-- **Chromium** 在 Playwright 缓存中（`npx playwright install chromium` 下载对应版本）。
+- **Node >= 20**
+- **Windows**（自动下载二进制目前只实现了 Windows 版；其他平台请用 `PI_RUSTXNG_BIN` 或 `PI_RUSTXNG_URL`）
+- 网络能访问 GitHub Release（首次下载）和上游搜索引擎
 
 ## 卸载
 

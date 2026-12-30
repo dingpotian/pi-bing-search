@@ -8,10 +8,6 @@ yarn-error.log*
 pnpm-debug.log*
 package-lock.json
 
-# Playwright (browser binaries are installed per-user, not in this repo)
-playwright-report/
-test-results/
-
 # Build / pack artifacts
 dist/
 *.tgz

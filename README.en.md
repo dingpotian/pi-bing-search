@@ -5,19 +5,17 @@
 
 [中文](./README.md)
 
-**Real-Chromium Bing web search for [Pi](https://github.com/earendil-works/pi)** — a `bing_search` tool that returns real, fresh, ranked results where plain HTTP scrapers fail.
+**Multi-engine web search for [Pi](https://github.com/earendil-works/pi)** — a `bing_search` tool backed by a local [RustXNG](https://github.com/RustXNG/RustXNG) metasearch service (SearXNG-compatible JSON API).
 
-Bing serves degraded or garbage results to cold automated requests (a bare `GET` gets an `rdr=1` bounce or a page full of unrelated cached links). This extension instead drives a real Chromium through the genuine human flow — seed cookies on `cn.bing.com`, type the query into the search box, press Enter, and scrape the ranked result list.
+> Since 2.0 the Playwright / Chromium backend is gone. The "human flow" browser approach proved unreliable: Bing throttles automated browsers (70 of 174 real queries failed, 66 of them click timeouts), a single browser + global mutex serialized every request, and it needed ~190MB of resident memory. RustXNG goes over plain HTTP JSON: 174/174 queries succeeded, 1.73s median latency, no resident browser.
 
-## Why a real browser?
+## Architecture
 
-| Approach | What you get |
-|---|---|
-| Plain HTTP / RSS scrape | `rdr=1` redirect bounce, or unrelated cached results |
-| Headless API / curl | Same — Bing fingerprints the request and degrades it |
-| **This extension (real Chromium)** | Genuine ranked results, paginated like a human session |
+```
+Pi extension (index.ts)  --HTTP JSON-->  local RustXNG service  -->  many upstream search engines
+```
 
-The extension navigates with a fixed Chrome desktop user agent, disables the `navigator.webdriver` flag, and reuses a single browser context so cookies (`MUID` / `SRCHD` / …) accumulate across searches — exactly what keeps Bing from treating the session as a bot.
+The extension spawns a RustXNG process on demand (`--profile full`), reuses that single instance across calls, and kills it on `session_shutdown`. If a RustXNG server is already listening on the configured address (another pi process, or one started manually), that instance is used instead.
 
 ## Install
 
@@ -25,7 +23,7 @@ The extension navigates with a fixed Chrome desktop user agent, disables the `na
 # from npm (recommended)
 pi install npm:pi-bing-search
 
-# or from a git checkout
+# from a git repository
 pi install git:github.com/dingpotian/pi-bing-search
 
 # or from a local path (registered by reference, not copied)
@@ -34,26 +32,27 @@ pi install ./pi-bing-search
 
 Then run `/reload` in Pi (or restart) so the extension registers.
 
-### Browser binary
+### RustXNG binary
 
-The extension depends on `playwright` (any installed version). The browser binary is **not** downloaded by `npm install` — each user must fetch it once:
+**No manual install needed.** On the first search, if nothing is listening on the configured address, the extension downloads the v1.9.1 Windows binary from the GitHub release into the user cache directory:
 
-```bash
-npx playwright install chromium
-```
+- Windows: `%LOCALAPPDATA%\pi-bing-search\rustxng.exe`
+- Linux/macOS: auto-download is not implemented — install a RustXNG yourself, point `PI_RUSTXNG_BIN` at it, or set `PI_RUSTXNG_URL` to a running service
 
-Playwright downloads the Chromium that matches the installed version (cached at `~/AppData/Local/ms-playwright/` on Windows, `~/.cache/ms-playwright/` on Linux/macOS); if a matching version is already cached, this step completes instantly with no network access.
+The download is ~31MB and is **not** committed to this repo (no binaries in git). To pre-install manually: grab the platform binary from [RustXNG Releases](https://github.com/RustXNG/RustXNG/releases), drop it at the cache path above, or point `PI_RUSTXNG_BIN` at it.
 
 ## Tools
 
 ### `bing_search`
 
-Search the web via Bing and return a ranked list of results (title, URL, description — metadata only). Results are paginated automatically up to Bing's 50-page ceiling. Use a fetch/read tool on the returned URLs to get full page content.
+Search the web through RustXNG (aggregating many upstream engines) and return a ranked list of results (title, URL, description — metadata only). **There is no paging**: RustXNG's `max_results` truncates the merged result set (capped at 200); it is not a recall knob, and paging across upstream engines is unreliable.
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `query` | string | ✅ | — | Search query |
-| `limit` | integer | — | `5` | How many results to collect (min `1`, max `500`) |
+| `limit` | integer | — | `5` | How many results to collect (min `1`, max `200`) |
+
+The number of results returned may be lower than `limit`.
 
 ### Output
 
@@ -61,7 +60,7 @@ The model-facing `content` is a JSON document of the shape below, truncated per 
 
 ```json
 {
-  "backend": "bing",
+  "backend": "rustxng",
   "query": "OpenAI latest release",
   "results": [
     {
@@ -74,33 +73,45 @@ The model-facing `content` is a JSON document of the shape below, truncated per 
 }
 ```
 
+- `description` maps from RustXNG's `results[].content`
+- `position` is a 1-based rank after de-duplication, in returned order
+- On 0 results the tool returns `isError` and explains why (upstream engines unavailable / rate-limited, plus `unresponsive_engines` / `suspended_engines`) — it never implies the result does not exist on the internet
+
 ## Configuration
+
+All optional.
 
 | Env var | Effect |
 |---|---|
-| `PI_BING_HEADED=1` | Launch Chromium headed instead of headless (debugging) |
+| `PI_RUSTXNG_URL` | Use an already-running service (e.g. `http://127.0.0.1:29483`). When set the extension does **not** spawn a process |
+| `PI_RUSTXNG_BIN` | Explicit path to a rustxng binary (default: the auto-downloaded one in the cache dir) |
+| `PI_RUSTXNG_CACHE` | Override the binary cache directory |
+| `PI_RUSTXNG_DOWNLOAD_URL` | Override the download URL (mirrors / tests) |
+| `PI_RUSTXNG_HOST` | Bind address when spawning (default `127.0.0.1`) |
+| `PI_RUSTXNG_PORT` | Bind port when spawning (default `29483`) |
+| `PI_BING_TIMEOUT` | Per-call HTTP timeout in seconds (default `30`) |
 
-Everything else is a fixed, conservative code constant in `index.ts`:
+Code constants:
 
 | Behavior | Value |
 |---|---|
-| Idle browser close | 3 minutes (lazy relaunch on next search) |
-| Pagination ceiling | 50 pages (~500 hits) |
-| Per-call wall-clock cap | 120 s |
-| Navigation / result timeouts | 45 s / 15 s |
+| Startup wait cap | 20 s (polls `/healthz`) |
+| Download timeout | 180 s |
+| `limit` ceiling | 200 (matches RustXNG's own `clamp(1, 200)`) |
 
 ## Behavior notes
 
-- **Single shared browser.** One browser + context is reused across searches; all operations are serialized by a mutex, so a single browser is never driven concurrently.
-- **Cookie accumulation.** Cookies persist in the reused context, keeping the session "warm" for Bing.
-- **Idle shutdown.** Three minutes after the last search, the browser closes to free memory; the next search lazily relaunches it.
-- **Abort & timeout.** An aborted or timed-out call closes the browser immediately (which unblocks any hung Playwright call) rather than leaving it wedged.
+- **Spawn on demand.** If nothing is listening on the target address, the extension starts `rustxng --profile full --bind <host> --port <port>`, polls `/healthz` until ready, then reuses that process.
+- **Reuse existing service.** If a RustXNG is already listening on the target address (e.g. started by another pi process), it is used as-is — no second spawn.
+- **Shutdown cleanup.** On `session_shutdown` the extension kills the process it spawned (an externally started one is left alone).
+- **No paging, no count promise.** RustXNG's `max_results` only truncates the merged results; it does not make upstream engines return more.
 - **Read-only + networked.** The tool is annotated `readOnlyHint` / `openWorldHint` so Pi knows it neither mutates state nor is deterministic.
 
 ## Requirements
 
-- **Node >= 20** (playwright's minimum).
-- **Chromium** in the Playwright cache (`npx playwright install chromium` fetches the matching version).
+- **Node >= 20**
+- **Windows** (auto-download of the binary is currently Windows-only; elsewhere use `PI_RUSTXNG_BIN` or `PI_RUSTXNG_URL`)
+- Network access to the GitHub release (first download) and to the upstream search engines
 
 ## Uninstall
 

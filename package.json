@@ -1,8 +1,8 @@
 {
   "name": "pi-bing-search",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
-  "description": "Pi extension: Bing web search via a real Chromium browser (Playwright)",
+  "description": "Pi extension: web search via a local RustXNG metasearch service (HTTP JSON)",
   "keywords": [
     "pi-package",
     "pi",
@@ -11,7 +11,9 @@
     "bing",
     "search",
     "web-search",
-    "playwright"
+    "rustxng",
+    "searxng",
+    "metasearch"
   ],
   "author": "dingpotian",
   "license": "MIT",
@@ -33,9 +35,6 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit --pretty false"
-  },
-  "dependencies": {
-    "playwright": "*"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
