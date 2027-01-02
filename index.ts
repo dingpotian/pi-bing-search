@@ -21,7 +21,7 @@
  *   PI_RUSTXNG_URL           use this existing service, never spawn one
  *                            (default: http://127.0.0.1:29483)
  *   PI_RUSTXNG_BIN           explicit path to a rustxng binary
- *                            (default: <cache>/pi-bing-search/rustxng.exe,
+ *                            (default: <cache>/pi-bing-search/rustxng[.exe],
  *                             auto-downloaded from the GitHub release)
  *   PI_RUSTXNG_CACHE         cache directory for the downloaded binary
  *   PI_RUSTXNG_DOWNLOAD_URL  override the download URL (mirrors / tests)
@@ -35,6 +35,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -103,19 +104,51 @@ function binaryPath(): string {
   return join(cacheDir(), binaryName());
 }
 
-/** Official Windows release asset (see the RustXNG release page). */
-function defaultDownloadUrl(): string {
-  if (process.platform !== "win32") {
+/** Official release asset name for this platform/arch (see the RustXNG release page). */
+function releaseAssetName(): string {
+  const assets: Record<string, string> = {
+    "win32-x64": "x86_64-pc-windows-msvc.exe",
+    "linux-x64": "x86_64-unknown-linux-gnu",
+    "linux-arm64": "aarch64-unknown-linux-gnu",
+    "darwin-x64": "x86_64-apple-darwin",
+    "darwin-arm64": "aarch64-apple-darwin",
+  };
+  const key = `${process.platform}-${process.arch}`;
+  const asset = assets[key];
+  if (!asset) {
     throw new Error(
-      `auto-download of RustXNG is only implemented for Windows; set PI_RUSTXNG_BIN to a rustxng binary or PI_RUSTXNG_URL to a running service`,
+      `no prebuilt RustXNG binary for ${key}; set PI_RUSTXNG_BIN to a rustxng binary or PI_RUSTXNG_URL to a running service`,
     );
   }
-  return `https://github.com/RustXNG/RustXNG/releases/download/v${RUSTXNG_VERSION}/rustxng-v${RUSTXNG_VERSION}-x86_64-pc-windows-msvc.exe`;
+  return `rustxng-v${RUSTXNG_VERSION}-${asset}`;
+}
+
+function defaultDownloadUrl(): string {
+  return `https://github.com/RustXNG/RustXNG/releases/download/v${RUSTXNG_VERSION}/${releaseAssetName()}`;
 }
 
 function downloadUrl(): string {
   const override = process.env.PI_RUSTXNG_DOWNLOAD_URL?.trim();
   return override || defaultDownloadUrl();
+}
+
+/** Verify against the published <url>.sha256 when available; skip if absent. */
+async function verifySha256(url: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
+  let expected = "";
+  try {
+    const res = await fetch(`${url}.sha256`, { signal });
+    if (res.ok) {
+      const token = (await res.text()).trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+      if (/^[0-9a-f]{64}$/.test(token)) expected = token;
+    }
+  } catch {
+    /* checksum unavailable (mirror without .sha256, offline) — skip */
+  }
+  if (!expected) return;
+  const actual = createHash("sha256").update(bytes).digest("hex");
+  if (actual !== expected) {
+    throw new Error(`sha256 mismatch: expected ${expected}, got ${actual}`);
+  }
 }
 
 // ── Binary provisioning ──────────────────────────────────────────────────────
@@ -139,6 +172,7 @@ async function ensureBinary(): Promise<string> {
     if (bytes.byteLength < 1024) {
       throw new Error(`downloaded file is suspiciously small (${bytes.byteLength} bytes)`);
     }
+    await verifySha256(url, bytes, controller.signal);
     writeFileSync(tmp, bytes);
     renameSync(tmp, target);
     if (process.platform !== "win32") chmodSync(target, 0o755);

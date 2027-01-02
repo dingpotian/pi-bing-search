@@ -34,12 +34,14 @@ Then run `/reload` in Pi (or restart) so the extension registers.
 
 ### RustXNG binary
 
-**No manual install needed.** On the first search, if nothing is listening on the configured address, the extension downloads the v1.9.1 Windows binary from the GitHub release into the user cache directory:
+**No manual install needed.** On the first search, if nothing is listening on the configured address, the extension downloads the v1.9.1 binary for this platform from the GitHub release into the user cache directory (asset chosen by `platform + arch`):
 
-- Windows: `%LOCALAPPDATA%\pi-bing-search\rustxng.exe`
-- Linux/macOS: auto-download is not implemented — install a RustXNG yourself, point `PI_RUSTXNG_BIN` at it, or set `PI_RUSTXNG_URL` to a running service
+- Windows x64: `%LOCALAPPDATA%\pi-bing-search\rustxng.exe` (`x86_64-pc-windows-msvc`)
+- Linux x64 / arm64: `$XDG_CACHE_HOME/pi-bing-search/rustxng` or `~/.cache/pi-bing-search/rustxng` (`x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu`)
+- macOS x64 / arm64: `~/.cache/pi-bing-search/rustxng` (`x86_64-apple-darwin` / `aarch64-apple-darwin`)
+- Other platforms: point `PI_RUSTXNG_BIN` at a binary, or `PI_RUSTXNG_URL` at a running service
 
-The download is ~31MB and is **not** committed to this repo (no binaries in git). To pre-install manually: grab the platform binary from [RustXNG Releases](https://github.com/RustXNG/RustXNG/releases), drop it at the cache path above, or point `PI_RUSTXNG_BIN` at it.
+The download is ~25–31MB and is **not** committed to this repo (no binaries in git); when the release publishes a `.sha256`, it is verified automatically. To pre-install manually: grab the platform binary from [RustXNG Releases](https://github.com/RustXNG/RustXNG/releases), drop it at the cache path above, or point `PI_RUSTXNG_BIN` at it.
 
 ## Tools
 
@@ -110,7 +112,7 @@ Code constants:
 ## Requirements
 
 - **Node >= 20**
-- **Windows** (auto-download of the binary is currently Windows-only; elsewhere use `PI_RUSTXNG_BIN` or `PI_RUSTXNG_URL`)
+- **Platforms with auto-download**: Windows x64, Linux x64/arm64, macOS x64/arm64; on others use `PI_RUSTXNG_BIN` or `PI_RUSTXNG_URL`
 - Network access to the GitHub release (first download) and to the upstream search engines
 
 ## Uninstall

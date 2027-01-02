@@ -34,12 +34,14 @@ pi install ./pi-bing-search
 
 ### RustXNG 二进制
 
-**不需要手动安装**。首次搜索时，如果配置的地址上没有 RustXNG 在跑，扩展会自动从 GitHub Release 下载 v1.9.1 的 Windows 二进制到用户缓存目录：
+**不需要手动安装**。首次搜索时，如果配置的地址上没有 RustXNG 在跑，扩展会自动从 GitHub Release 下载 v1.9.1 的对应平台二进制到用户缓存目录（按 `platform + arch` 选资产）：
 
-- Windows：`%LOCALAPPDATA%\pi-bing-search\rustxng.exe`
-- Linux/macOS：自动下载未实现——请自己装一个 RustXNG，用 `PI_RUSTXNG_BIN` 指定路径，或用 `PI_RUSTXNG_URL` 指向已运行的服务
+- Windows x64：`%LOCALAPPDATA%\pi-bing-search\rustxng.exe`（`x86_64-pc-windows-msvc`）
+- Linux x64 / arm64：`$XDG_CACHE_HOME/pi-bing-search/rustxng` 或 `~/.cache/pi-bing-search/rustxng`（`x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu`）
+- macOS x64 / arm64：`~/.cache/pi-bing-search/rustxng`（`x86_64-apple-darwin` / `aarch64-apple-darwin`）
+- 其他平台：用 `PI_RUSTXNG_BIN` 指定二进制，或用 `PI_RUSTXNG_URL` 指向已运行的服务
 
-下载约 31MB（不进本仓库，避免把二进制塞进 git）。想自己提前装：去 [RustXNG Releases](https://github.com/RustXNG/RustXNG/releases) 下载对应平台的 `rustxng` 可执行文件，放到上面那个缓存路径，或用 `PI_RUSTXNG_BIN` 指定。
+下载约 25–31MB（不进本仓库，避免把二进制塞进 git）；若 release 提供 `.sha256` 会自动校验。想自己提前装：去 [RustXNG Releases](https://github.com/RustXNG/RustXNG/releases) 下载对应平台的 `rustxng` 可执行文件，放到上面那个缓存路径，或用 `PI_RUSTXNG_BIN` 指定。
 
 ## 工具
 
@@ -110,7 +112,7 @@ pi install ./pi-bing-search
 ## 要求
 
 - **Node >= 20**
-- **Windows**（自动下载二进制目前只实现了 Windows 版；其他平台请用 `PI_RUSTXNG_BIN` 或 `PI_RUSTXNG_URL`）
+- **支持自动下载的平台**：Windows x64、Linux x64/arm64、macOS x64/arm64；其他平台用 `PI_RUSTXNG_BIN` 或 `PI_RUSTXNG_URL`
 - 网络能访问 GitHub Release（首次下载）和上游搜索引擎
 
 ## 卸载
